@@ -25,6 +25,15 @@ namespace frm_sys_monitor
         [DllImport("user32.dll")]   private static extern bool   DestroyIcon(IntPtr hIcon);
         [DllImport("user32.dll")]   private static extern int    SetWindowCompositionAttribute(IntPtr hwnd, ref WINDOWCOMPOSITIONATTRIBDATA data);
         [DllImport("kernel32.dll")] private static extern ulong  GetTickCount64();
+        [DllImport("user32.dll")]   private static extern bool   RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+        [DllImport("user32.dll")]   private static extern bool   UnregisterHotKey(IntPtr hWnd, int id);
+
+        private const int  WM_HOTKEY    = 0x0312;
+        private const uint MOD_CONTROL  = 0x0002;
+        private const uint MOD_SHIFT    = 0x0004;
+        private const uint MOD_NOREPEAT = 0x4000;
+        private const int  HotkeyId     = 1;
+        private IntPtr     _hotkeyHwnd;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct ACCENT_POLICY
@@ -60,6 +69,12 @@ namespace frm_sys_monitor
 
 
         private Guna.UI2.WinForms.Guna2HtmlLabel _lblSsdTemp;
+        private Guna.UI2.WinForms.Guna2HtmlLabel _lblCompact;
+        private ToolStripMenuItem _showHideItem;
+        private ToolStripMenuItem _compactItem;
+        private bool   _compactMode;
+        private bool   _isCompactApplied;
+        private Color  _dimColor = Color.FromArgb(120, 220, 255);
 
         private float  _cpuMaxClockMHz;
         private bool   _autoStart;
@@ -109,9 +124,41 @@ namespace frm_sys_monitor
             get { var cp = base.CreateParams; cp.ExStyle |= WS_EX_LAYERED; return cp; }
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            RegisterToggleHotkey();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            UnregisterToggleHotkey();
+            base.OnHandleDestroyed(e);
+        }
+
+        private void RegisterToggleHotkey()
+        {
+            if (_closing || _hotkeyHwnd != IntPtr.Zero || !IsHandleCreated) return;
+            if (RegisterHotKey(this.Handle, HotkeyId, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, (uint)Keys.O))
+                _hotkeyHwnd = this.Handle;
+        }
+
+        private void UnregisterToggleHotkey()
+        {
+            if (_hotkeyHwnd == IntPtr.Zero) return;
+            UnregisterHotKey(_hotkeyHwnd, HotkeyId);
+            _hotkeyHwnd = IntPtr.Zero;
+        }
+
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == WM_NCHITTEST) { m.Result = new IntPtr(HTCLIENT); return; }
+            if (m.Msg == WM_HOTKEY && m.WParam == (IntPtr)HotkeyId && !_closing)
+            {
+                this.Visible = !this.Visible;
+                if (_showHideItem != null) _showHideItem.Text = this.Visible ? "Hide HUD" : "Show HUD";
+                return;
+            }
             base.WndProc(ref m);
         }
 
@@ -120,15 +167,15 @@ namespace frm_sys_monitor
         {
             guna2ShadowForm1.SetShadowForm(this);
 
-            var wa = Screen.PrimaryScreen.WorkingArea;
-            this.Location = new Point(wa.Right - this.Width - 10, wa.Top + 10);
-
             lblMachineName.Text = $"◈  {Environment.MachineName}";
 
             LoadSettings();   // must be first — sets _accentColor before tray icon
+            var wa = Screen.PrimaryScreen.WorkingArea;
+            this.Location = new Point(wa.Right - (_compactMode ? 660 : this.Width) - 10, wa.Top + 10);
             RestoreSavedPosition();
             EnableAcrylic();
             InitTray();
+            ApplyCompactMode();
             WarnIfFolderUnsafe();
 
             InitHardware();
@@ -233,6 +280,7 @@ namespace frm_sys_monitor
             // Stop producing work first, then let an in-flight sensor read finish before the
             // objects it uses (LHM Computer, perf counter) are torn down.
             _closing = true;
+            UnregisterToggleHotkey();
             _systemTimer?.Stop();
             _updateTimer?.Stop();
             var sw = Stopwatch.StartNew();
@@ -635,6 +683,15 @@ namespace frm_sys_monitor
                 Text      = "SSD  --°C",
             };
             this.Controls.Add(_lblSsdTemp);
+
+            if (_isCompactApplied)
+            {
+                _hiddenForCompact.Remove(lblPower);
+                _lblGpuDetail.Visible = false;
+                _lblSsdTemp.Visible   = false;
+                _hiddenForCompact.Add(_lblGpuDetail);
+                _hiddenForCompact.Add(_lblSsdTemp);
+            }
         }
 
         // ── Acrylic Blur ──────────────────────────────────────────────────
@@ -748,12 +805,18 @@ namespace frm_sys_monitor
             lblGpuPct.ForeColor = c;
             lblCpuTag.ForeColor = dim;
             lblGpuTag.ForeColor = dim;
+            _dimColor = dim;
             lblCpuTemp.ForeColor = dim;
             lblRam.ForeColor     = dim;
             lblUpTime.ForeColor  = dim;
             lblPower.ForeColor   = dim;
             lblVramTag.ForeColor = dim;
             // lblGpuTemp and lblClock use dynamic colors — not overridden here
+            if (_lblCompact != null)
+            {
+                if (_lastSnap != null) UpdateCompactLabel(_lastSnap, _lastCpuMHz);
+                else _lblCompact.ForeColor = dim;
+            }
 
             guna2Separator1.FillColor = Color.FromArgb(55, c);
 
@@ -793,6 +856,7 @@ namespace frm_sys_monitor
                     else if (key == "VbsDisableAttempted")  _vbsDisableAttempted = val == "1";
                     else if (key == "AutoStartConfigured")  _autoStartConfigured = val == "1";
                     else if (key == "FolderWarned")         _folderWarned        = val == "1";
+                    else if (key == "CompactMode")          _compactMode         = val == "1";
                     else if (key == "AutoInstalledVersion") _autoInstalledVersion = val;
                     else if (key == "Location")
                     {
@@ -818,6 +882,7 @@ namespace frm_sys_monitor
                 "AutoStartConfigured=" + (_autoStartConfigured ? "1" : "0") + "\r\n" +
                 "FolderWarned=" + (_folderWarned ? "1" : "0") + "\r\n" +
                 "AutoInstalledVersion=" + (_autoInstalledVersion ?? "") + "\r\n" +
+                "CompactMode=" + (_compactMode ? "1" : "0") + "\r\n" +
                 "Location=" + this.Left + "," + this.Top); }
             catch { }
         }
@@ -859,11 +924,24 @@ namespace frm_sys_monitor
                 clickThroughItem.Text = next ? "Click-Through: ON" : "Click-Through: OFF";
             };
 
-            var showHideItem = new ToolStripMenuItem("Hide HUD");
+            var showHideItem = new ToolStripMenuItem(this.Visible ? "Hide HUD" : "Show HUD");
+            _showHideItem = showHideItem;
             showHideItem.Click += (s, ev) =>
             {
                 this.Visible = !this.Visible;
                 showHideItem.Text = this.Visible ? "Hide HUD" : "Show HUD";
+            };
+
+            _compactItem = new ToolStripMenuItem("Compact Bar")
+            {
+                CheckOnClick = true,
+                Checked      = _compactMode,
+            };
+            _compactItem.Click += (s, ev) =>
+            {
+                _compactMode = _compactItem.Checked;
+                ApplyCompactMode();
+                SaveSettings();
             };
 
             var autoStartItem = new ToolStripMenuItem("Start with Windows")
@@ -945,6 +1023,7 @@ namespace frm_sys_monitor
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(clickThroughItem);
             menu.Items.Add(showHideItem);
+            menu.Items.Add(_compactItem);
             menu.Items.Add(autoStartItem);
             menu.Items.Add(colorItem);
             menu.Items.Add(sensorItem);
@@ -1087,6 +1166,94 @@ namespace frm_sys_monitor
             PostToUi(() => ApplySensorResults(snap, cpuMHz));
         }
 
+        private static Color TempColor(TempLevel level, Color normal)
+        {
+            return level == TempLevel.Hot  ? Color.Red
+                 : level == TempLevel.Warm ? Color.Orange
+                                           : normal;
+        }
+
+        private readonly System.Collections.Generic.List<Control> _hiddenForCompact =
+            new System.Collections.Generic.List<Control>();
+        private SensorSnapshot _lastSnap;
+        private float _lastCpuMHz;
+
+        private void PositionCompactLabel()
+        {
+            if (_lblCompact == null) return;
+            _lblCompact.Location = new Point(10, Math.Max(0, (this.ClientSize.Height - _lblCompact.Height) / 2));
+        }
+
+        private void ApplyCompactMode()
+        {
+            if (_compactMode)
+            {
+                if (_lblCompact == null)
+                {
+                    _lblCompact = new Guna.UI2.WinForms.Guna2HtmlLabel
+                    {
+                        BackColor = Color.Transparent,
+                        ForeColor = _dimColor,
+                        Font      = lblClock.Font,
+                        AutoSize  = true,
+                        Text      = "CPU  --°C  |  GPU  --°C  |  RAM  --  |  CLK  -- GHz",
+                    };
+                    this.Controls.Add(_lblCompact);
+                }
+                if (!_isCompactApplied)
+                {
+                    _hiddenForCompact.Clear();
+                    foreach (Control c in this.Controls)
+                        if (c != _lblCompact && c.Visible) { _hiddenForCompact.Add(c); c.Visible = false; }
+                    _isCompactApplied = true;
+                }
+
+                this.MinimumSize = new Size(660, 32);
+                this.MaximumSize = new Size(660, 32);
+                this.ClientSize  = new Size(660, 32);
+                _lblCompact.Visible = true;
+                _lblCompact.BringToFront();
+                UpdateCompactLabel(_lastSnap, _lastCpuMHz);
+                PositionCompactLabel();
+            }
+            else
+            {
+                if (_lblCompact != null) _lblCompact.Visible = false;
+                if (_isCompactApplied)
+                {
+                    foreach (var c in _hiddenForCompact) c.Visible = true;
+                    _hiddenForCompact.Clear();
+                    _isCompactApplied = false;
+                }
+                this.MinimumSize = new Size(420, 192);
+                this.MaximumSize = new Size(420, 192);
+                this.ClientSize  = new Size(420, 192);
+            }
+            var wa = Screen.FromControl(this).WorkingArea;
+            int x = Math.Max(wa.Left, Math.Min(this.Left, wa.Right  - this.Width));
+            int y = Math.Max(wa.Top,  Math.Min(this.Top,  wa.Bottom - this.Height));
+            if (x != this.Left || y != this.Top) this.Location = new Point(x, y);
+            if (_compactItem != null && _compactItem.Checked != _compactMode) _compactItem.Checked = _compactMode;
+        }
+
+        private void UpdateCompactLabel(SensorSnapshot s, float cpuMHz)
+        {
+            if (s != null) { _lastSnap = s; _lastCpuMHz = cpuMHz; }
+            if (!_compactMode || _lblCompact == null || s == null) return;
+
+            bool hot = Logic.GetTempLevel(s.CpuTemp.HasValue ? (float?)s.CpuTemp.Value : null) == TempLevel.Hot
+                    || Logic.GetTempLevel(s.GpuTemp > 0 ? s.GpuTemp : (float?)null) == TempLevel.Hot;
+            string cpu = s.CpuTemp.HasValue ? $"{s.CpuTemp}°C" : "--°C";
+            string gpu = s.GpuTemp > 0 ? $"{(int)s.GpuTemp}°C" : "--°C";
+            string ram = (s.RamUsedGB > 0 || s.RamAvailableGB > 0)
+                ? $"{s.RamUsedGB:F1}/{s.RamUsedGB + s.RamAvailableGB:F0} GB" : "--";
+            string clk = cpuMHz > 0 ? $"{cpuMHz / 1000f:F2} GHz" : "-- GHz";
+
+            _lblCompact.Text      = $"CPU  {cpu}  |  GPU  {gpu}  |  RAM  {ram}  |  CLK  {clk}";
+            _lblCompact.ForeColor = hot ? Color.Red : _dimColor;
+            PositionCompactLabel();
+        }
+
         private void ApplySensorResults(SensorSnapshot s, float cpuMHz)
         {
             if (s.CpuLoad.HasValue)
@@ -1106,12 +1273,12 @@ namespace frm_sys_monitor
             if (s.GpuTemp > 0)
             {
                 lblGpuTemp.Text      = $"GPU  {(int)s.GpuTemp}°C";
-                lblGpuTemp.ForeColor = s.GpuTemp >= 80f ? Color.Red
-                                     : s.GpuTemp >= 70f ? Color.Orange
-                                                        : Color.Cyan;
+                lblGpuTemp.ForeColor = TempColor(Logic.GetTempLevel(s.GpuTemp), Color.Cyan);
             }
 
             lblCpuTemp.Text = s.CpuTemp.HasValue ? $"CPU  {s.CpuTemp}°C" : "CPU  --°C";
+            lblCpuTemp.ForeColor = TempColor(Logic.GetTempLevel(s.CpuTemp.HasValue ? (float?)s.CpuTemp.Value : null), _dimColor);
+            UpdateCompactLabel(s, cpuMHz);
             UpdateSensorHealth(s.CpuTemp.HasValue || s.CpuWatts > 0);
 
             if (s.RamUsedGB > 0 || s.RamAvailableGB > 0)

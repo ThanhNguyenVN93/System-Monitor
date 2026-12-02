@@ -54,13 +54,18 @@ namespace frm_sys_monitor.Tests
         private const string Exe = "SystemMonitor.exe";
         private const string Sha = "SystemMonitor.exe.sha256";
 
+        private const string TrustedBase = "https://github.com/owner/repo/releases/download/v1/";
+
         private static string Json(string tag, bool draft = false, params string[] assets)
+            => JsonWithBase(TrustedBase, tag, draft, assets);
+
+        private static string JsonWithBase(string baseUrl, string tag, bool draft, params string[] assets)
         {
             var items = new System.Text.StringBuilder();
             foreach (var a in assets)
             {
                 if (items.Length > 0) items.Append(',');
-                items.Append("{\"name\":\"" + a + "\",\"size\":1,\"browser_download_url\":\"https://example.test/dl/" + a + "\"}");
+                items.Append("{\"name\":\"" + a + "\",\"size\":1,\"browser_download_url\":\"" + baseUrl + a + "\"}");
             }
             return "{\"tag_name\":\"" + tag + "\",\"name\":\"Release\",\"draft\":" + (draft ? "true" : "false") +
                    ",\"body\":\"notes with \\\"quotes\\\" and tag_name inside\",\"assets\":[" + items + "]}";
@@ -75,6 +80,29 @@ namespace frm_sys_monitor.Tests
             Assert.Equal("v1.2.3", r.Tag);
             Assert.EndsWith("/" + Exe, r.ExeUrl);
             Assert.EndsWith("/" + Sha, r.ShaUrl);
+        }
+
+        [Theory]
+        [InlineData("http://github.com/o/r/")]
+        [InlineData("https://example.test/dl/")]
+        [InlineData("https://evilgithub.com/o/r/")]
+        [InlineData("https://github.com.evil.test/o/r/")]
+        public void Parse_UntrustedAssetUrl_ReturnsNull(string baseUrl)
+        {
+            Assert.Null(ReleaseLogic.Parse(JsonWithBase(baseUrl, "v1.2.3", false, Exe, Sha), Exe, Sha));
+        }
+
+        [Theory]
+        [InlineData("https://github.com/o/r/releases/download/v1/a", true)]
+        [InlineData("https://objects.githubusercontent.com/a", true)]
+        [InlineData("https://release-assets.githubusercontent.com/a", true)]
+        [InlineData("http://github.com/a", false)]
+        [InlineData("https://notgithubusercontent.com/a", false)]
+        [InlineData("not a url", false)]
+        [InlineData(null, false)]
+        public void IsTrustedGitHubUrl_Cases(string url, bool expected)
+        {
+            Assert.Equal(expected, ReleaseLogic.IsTrustedGitHubUrl(url));
         }
 
         [Fact]
@@ -121,6 +149,24 @@ namespace frm_sys_monitor.Tests
         public void EscapeForBatch_DoublesPercent()
         {
             Assert.Equal(@"C:\100%% sure\a&b^c.exe", ReleaseLogic.EscapeForBatch(@"C:\100% sure\a&b^c.exe"));
+        }
+
+        [Fact]
+        public void GetTempLevel_Null_IsNormal()
+        {
+            Assert.Equal(TempLevel.Normal, Logic.GetTempLevel(null));
+        }
+
+        [Theory]
+        [InlineData(40f,   TempLevel.Normal)]
+        [InlineData(74.9f, TempLevel.Normal)]
+        [InlineData(75f,   TempLevel.Warm)]
+        [InlineData(84.9f, TempLevel.Warm)]
+        [InlineData(85f,   TempLevel.Hot)]
+        [InlineData(99f,   TempLevel.Hot)]
+        public void GetTempLevel_Thresholds(float temp, TempLevel expected)
+        {
+            Assert.Equal(expected, Logic.GetTempLevel(temp));
         }
     }
 }

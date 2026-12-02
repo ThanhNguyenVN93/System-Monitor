@@ -83,7 +83,11 @@ namespace frm_sys_monitor
             try
             {
                 using (var sc = new ServiceController(name))
-                    if (sc.Status != ServiceControllerStatus.Stopped) sc.Stop();
+                    if (sc.Status != ServiceControllerStatus.Stopped)
+                    {
+                        if (sc.Status != ServiceControllerStatus.StopPending) sc.Stop();
+                        sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(3));
+                    }
             }
             catch { }
 
@@ -93,8 +97,8 @@ namespace frm_sys_monitor
             {
                 IntPtr svc = OpenService(scm, name, SERVICE_STOP | DELETE);
                 if (svc == IntPtr.Zero) return;
-                DeleteService(svc);
-                CloseServiceHandle(svc);
+                try { DeleteService(svc); }
+                finally { CloseServiceHandle(svc); }
             }
             finally { CloseServiceHandle(scm); }
         }
@@ -108,10 +112,10 @@ namespace frm_sys_monitor
                 {
                     string image = key?.GetValue("ImagePath") as string;
                     if (string.IsNullOrEmpty(image)) return false;
+                    image = image.Trim('"');
                     if (image.StartsWith(@"\??\")) image = image.Substring(4);
-                    string dir = Path.GetDirectoryName(image.Trim('"'));
-                    string appDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
-                    return string.Equals(dir?.TrimEnd('\\'), appDir, StringComparison.OrdinalIgnoreCase);
+                    string dir = Path.GetDirectoryName(image);
+                    return string.Equals(dir?.TrimEnd('\\'), directory?.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
                 }
             }
             catch { return false; }

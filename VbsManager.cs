@@ -16,8 +16,9 @@ namespace frm_sys_monitor
         public static void Detect()
         {
             IsSecureBootOn = CheckSecureBoot();
-            IsVbsOn        = CheckVbs();
-            IsHvciOn       = CheckHvci();
+            bool ok = QueryDeviceGuard(out int status, out int[] running);
+            IsVbsOn        = CheckVbs(ok, status);
+            IsHvciOn       = CheckHvci(ok, running);
         }
 
         // ── Registry checks ───────────────────────────────────────────────
@@ -34,9 +35,9 @@ namespace frm_sys_monitor
 
         // Registry only says "configured"; Win11 can run VBS with the key at 0/missing.
         // The WMI status (2 = running) reflects what is actually active right now.
-        private static bool CheckVbs()
+        private static bool CheckVbs(bool wmiOk, int status)
         {
-            if (QueryDeviceGuard(out int status, out _)) return status == 2;
+            if (wmiOk) return status == 2;
             try
             {
                 using (var key = Registry.LocalMachine.OpenSubKey(
@@ -53,21 +54,27 @@ namespace frm_sys_monitor
             {
                 using (var q = new System.Management.ManagementObjectSearcher(
                     @"root\Microsoft\Windows\DeviceGuard", "SELECT * FROM Win32_DeviceGuard"))
-                foreach (System.Management.ManagementObject o in q.Get())
-                {
-                    vbsStatus = Convert.ToInt32(o["VirtualizationBasedSecurityStatus"]);
-                    if (o["SecurityServicesRunning"] is ushort[] svc)
-                        servicesRunning = Array.ConvertAll(svc, x => (int)x);
-                    return true;
-                }
+                using (var results = q.Get())
+                foreach (System.Management.ManagementObject o in results)
+                    using (o)
+                    {
+                        vbsStatus = Convert.ToInt32(o["VirtualizationBasedSecurityStatus"]);
+                        if (o["SecurityServicesRunning"] is Array svc)
+                        {
+                            servicesRunning = new int[svc.Length];
+                            for (int i = 0; i < svc.Length; i++)
+                                servicesRunning[i] = Convert.ToInt32(svc.GetValue(i));
+                        }
+                        return true;
+                    }
             }
             catch { }
             return false;
         }
 
-        private static bool CheckHvci()
+        private static bool CheckHvci(bool wmiOk, int[] running)
         {
-            if (QueryDeviceGuard(out _, out int[] running) && Array.IndexOf(running, 2) >= 0) return true;
+            if (wmiOk && Array.IndexOf(running, 2) >= 0) return true;
             try
             {
                 using (var key = Registry.LocalMachine.OpenSubKey(
@@ -99,8 +106,8 @@ namespace frm_sys_monitor
             }
         }
 
-        private static void RunReg(string args)     => Run("reg", args);
-        private static void RunBcdedit(string args) => Run("bcdedit", args);
+        private static void RunReg(string args)     => Run(System.IO.Path.Combine(Environment.SystemDirectory, "reg.exe"), args);
+        private static void RunBcdedit(string args) => Run(System.IO.Path.Combine(Environment.SystemDirectory, "bcdedit.exe"), args);
 
         // Throws with the tool's own message when it fails, so the caller never reports
         // "disabled" for a change that didn't happen.

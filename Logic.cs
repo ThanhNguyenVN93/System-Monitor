@@ -74,6 +74,7 @@ namespace frm_sys_monitor
         // parseable version or lacks either asset.
         public static ReleaseInfo Parse(string json, string exeAsset, string shaAsset)
         {
+            if (string.IsNullOrEmpty(json)) return null;
             GhRelease rel;
             try
             {
@@ -89,10 +90,22 @@ namespace frm_sys_monitor
             var info = new ReleaseInfo { Version = ver, Tag = rel.TagName };
             foreach (var a in rel.Assets ?? new GhAsset[0])
             {
+                if (a == null) continue;
                 if (string.Equals(a.Name, exeAsset, StringComparison.OrdinalIgnoreCase)) info.ExeUrl = a.Url;
                 else if (string.Equals(a.Name, shaAsset, StringComparison.OrdinalIgnoreCase)) info.ShaUrl = a.Url;
             }
-            return info.ExeUrl != null && info.ShaUrl != null ? info : null;
+            if (info.ExeUrl == null || info.ShaUrl == null) return null;
+            if (!IsTrustedGitHubUrl(info.ExeUrl) || !IsTrustedGitHubUrl(info.ShaUrl)) return null;
+            return info;
+        }
+
+        // Asset URLs must be HTTPS and served by GitHub.
+        public static bool IsTrustedGitHubUrl(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri u)) return false;
+            if (u.Scheme != Uri.UriSchemeHttps || !u.IsDefaultPort || !string.IsNullOrEmpty(u.UserInfo)) return false;
+            string h = u.Host.ToLowerInvariant();
+            return h == "github.com" || h == "objects.githubusercontent.com" || h.EndsWith(".githubusercontent.com");
         }
 
         // Compares only major.minor.build so a 4th component never causes a phantom update.
@@ -110,7 +123,27 @@ namespace frm_sys_monitor
             return m.Success ? m.Value : null;
         }
 
-        // Paths go inside double quotes in a .cmd file: only '%' still needs escaping there.
-        public static string EscapeForBatch(string path) => path.Replace("%", "%%");
+        // Paths go inside double quotes in a .cmd file: only '%' still needs escaping there,
+        // while quotes and newlines/NUL can never appear in a real path and would break out of quotes.
+        public static string EscapeForBatch(string path)
+        {
+            if (path == null) throw new ArgumentNullException(nameof(path));
+            if (path.IndexOfAny(new[] { '"', '\r', '\n', '\0' }) >= 0)
+                throw new ArgumentException("Path contains characters unsafe for batch files.", nameof(path));
+            return path.Replace("%", "%%");
+        }
+    }
+
+    public enum TempLevel { Normal, Warm, Hot }
+
+    internal static class Logic
+    {
+        public static TempLevel GetTempLevel(float? tempC)
+        {
+            if (!tempC.HasValue) return TempLevel.Normal;
+            if (tempC.Value >= 85f) return TempLevel.Hot;
+            if (tempC.Value >= 75f) return TempLevel.Warm;
+            return TempLevel.Normal;
+        }
     }
 }
