@@ -97,6 +97,8 @@ namespace frm_sys_monitor.Tests
         [InlineData("https://objects.githubusercontent.com/a", true)]
         [InlineData("https://release-assets.githubusercontent.com/a", true)]
         [InlineData("http://github.com/a", false)]
+        [InlineData("https://user:pass@github.com/a", false)]
+        [InlineData("https://github.com:8443/a", false)]
         [InlineData("https://notgithubusercontent.com/a", false)]
         [InlineData("not a url", false)]
         [InlineData(null, false)]
@@ -122,6 +124,8 @@ namespace frm_sys_monitor.Tests
         public void Parse_GarbageJson_ReturnsNull()
         {
             Assert.Null(ReleaseLogic.Parse("<html>rate limited</html>", Exe, Sha));
+            Assert.Null(ReleaseLogic.Parse(null, Exe, Sha));
+            Assert.Null(ReleaseLogic.Parse("", Exe, Sha));
         }
 
         [Theory]
@@ -149,6 +153,22 @@ namespace frm_sys_monitor.Tests
         public void EscapeForBatch_DoublesPercent()
         {
             Assert.Equal(@"C:\100%% sure\a&b^c.exe", ReleaseLogic.EscapeForBatch(@"C:\100% sure\a&b^c.exe"));
+        }
+
+        [Theory]
+        [InlineData("C:\\a\"b\\c.exe")]
+        [InlineData("C:\\a\nb\\c.exe")]
+        [InlineData("C:\\a\rb\\c.exe")]
+        [InlineData("C:\\a\0b\\c.exe")]
+        public void EscapeForBatch_UnsafeChars_Throws(string path)
+        {
+            Assert.Throws<ArgumentException>(() => ReleaseLogic.EscapeForBatch(path));
+        }
+
+        [Fact]
+        public void EscapeForBatch_Null_Throws()
+        {
+            Assert.Throws<ArgumentNullException>(() => ReleaseLogic.EscapeForBatch(null));
         }
 
         [Fact]
