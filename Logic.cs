@@ -145,5 +145,23 @@ namespace frm_sys_monitor
             if (tempC.Value >= 75f) return TempLevel.Warm;
             return TempLevel.Normal;
         }
+
+        public static string FormatNetSpeed(double rxBytesPerSec, double txBytesPerSec, bool useBits)
+        {
+            double rx = Math.Max(0, rxBytesPerSec);
+            double tx = Math.Max(0, txBytesPerSec);
+            if (useBits)
+            {
+                double rxBits = rx * 8.0;
+                double txBits = tx * 8.0;
+                if (Math.Max(rxBits, txBits) >= 1_000_000.0)
+                    return $"NET ↓{rxBits / 1_000_000.0:F1} ↑{txBits / 1_000_000.0:F1} Mbps";
+                return $"NET ↓{rxBits / 1_000.0:F0} ↑{txBits / 1_000.0:F0} Kbps";
+            }
+
+            if (Math.Max(rx, tx) >= 1024.0 * 1024.0)
+                return $"NET ↓{rx / (1024.0 * 1024.0):F1} ↑{tx / (1024.0 * 1024.0):F1} MB/s";
+            return $"NET ↓{rx / 1024.0:F0} ↑{tx / 1024.0:F0} KB/s";
+        }
     }
 }
