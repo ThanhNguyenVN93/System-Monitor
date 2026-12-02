@@ -40,6 +40,7 @@ jobs:
           } else {
             Write-Host "$tag is new; releasing."
             "new=true" >> $env:GITHUB_OUTPUT
+            $global:LASTEXITCODE = 0
           }
 
       - name: Build Release
