@@ -99,6 +99,8 @@ namespace frm_sys_monitor
         private bool   _suppressVbsPrompt;     // user chose "No" — don't nag on every launch
         private bool   _vbsDisableAttempted;    // we already disabled VBS once; if it's still on, it's Core isolation/policy
         private PerformanceCounter _cpuPerfCounter;
+        private FpsReader _fpsReader;
+        private Guna.UI2.WinForms.Guna2HtmlLabel _lblFps;
 
         // Per-user data lives in %LocalAppData%\SystemMonitor, not next to the exe: the exe folder
         // may be synced (OneDrive Desktop) or shared, and should stay just the exe.
@@ -166,6 +168,7 @@ namespace frm_sys_monitor
         private void Form1_Load(object sender, EventArgs e)
         {
             guna2ShadowForm1.SetShadowForm(this);
+            Updater.CleanupOldBackup();
 
             lblMachineName.Text = $"◈  {Environment.MachineName}";
 
@@ -181,7 +184,19 @@ namespace frm_sys_monitor
             InitHardware();
             InitCpuPerfCounter();
 
-            InitTooltips();         // sensor health check later overrides the CPU tooltip
+            _fpsReader = new FpsReader();
+            _lblFps = new Guna.UI2.WinForms.Guna2HtmlLabel
+            {
+                BackColor = Color.Transparent,
+                Font      = lblUpTime.Font,
+                ForeColor = _dimColor,
+                Location  = new Point(lblCpuTag.Left, lblCpuTag.Bottom + 4),
+                Text      = "FPS  --",
+            };
+            this.Controls.Add(_lblFps);
+            if (_isCompactApplied) { _lblFps.Visible = false; _hiddenForCompact.Add(_lblFps); }
+
+            InitTooltips();        // sensor health check later overrides the CPU tooltip
 
             CenterLabel(lblCpuPct, pbCPU);
             CenterLabel(lblGpuPct, pbGPU);
@@ -283,6 +298,7 @@ namespace frm_sys_monitor
             UnregisterToggleHotkey();
             _systemTimer?.Stop();
             _updateTimer?.Stop();
+            try { _fpsReader?.Dispose(); } catch { }
             var sw = Stopwatch.StartNew();
             while ((_hwReading || !_hardwareReady) && sw.ElapsedMilliseconds < 3000)
                 System.Threading.Thread.Sleep(20);
@@ -542,9 +558,16 @@ namespace frm_sys_monitor
                         }
                         if (silent)
                             ShowUpdateBalloon($"Automatic update to {ver} failed. Click to try again.", ToolTipIcon.Warning);
-                        else
-                            MessageBox.Show("Update failed:\n" + ex.Message, "System Monitor Update",
-                                MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        else if (MessageBox.Show(
+                            "Update failed:\n" + ex.Message + "\n\nOpen the GitHub Releases page to download manually?",
+                            "System Monitor Update", MessageBoxButtons.YesNo, MessageBoxIcon.Error) == DialogResult.Yes)
+                        {
+                            try
+                            {
+                                using (Process.Start(new ProcessStartInfo(RepoUrl + "/releases/latest") { UseShellExecute = true })) { }
+                            }
+                            catch { }
+                        }
                     }
                 }));
             });
@@ -740,12 +763,15 @@ namespace frm_sys_monitor
         // ── Auto-Start (Scheduled Task — bypasses UAC on startup) ────────
         private const string TaskName = "FrmSysMonitor";
 
-        private static bool IsAutoStartEnabled()
+        private const string RunKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+
+        // Returns schtasks' exit code, or -1 if it could not be started.
+        private static int RunSchtasks(string args)
         {
             try
             {
-                var psi = new ProcessStartInfo("schtasks",
-                    $"/query /tn \"{TaskName}\" /fo LIST")
+                var psi = new ProcessStartInfo(
+                    Path.Combine(Environment.SystemDirectory, "schtasks.exe"), args)
                 {
                     RedirectStandardOutput = true,
                     RedirectStandardError  = true,
@@ -753,31 +779,65 @@ namespace frm_sys_monitor
                     CreateNoWindow         = true,
                 };
                 using (var p = Process.Start(psi))
-                { p.WaitForExit(); return p.ExitCode == 0; }
+                {
+                    if (p == null) return -1;
+                    var stdoutTask = p.StandardOutput.ReadToEndAsync();   // drain both pipes so child can't block
+                    p.StandardError.ReadToEnd();
+                    if (!p.WaitForExit(5000)) { try { p.Kill(); } catch { } return -1; }
+                    stdoutTask.Wait(500);
+                    return p.ExitCode;
+                }
+            }
+            catch { return -1; }
+        }
+
+        private static bool IsAutoStartEnabled()
+        {
+            if (RunSchtasks($"/query /tn \"{TaskName}\" /fo LIST") == 0) return true;
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(RunKeyPath))
+                    return k != null && k.GetValue(TaskName) != null;
             }
             catch { return false; }
         }
 
-        private static void SetAutoStart(bool enable)
+        private static void DeleteRunAutoStart()
         {
             try
             {
-                string args = enable
-                    ? string.Format(
-                        "/create /tn \"{0}\" /tr \"\\\"{1}\\\"\" /sc onlogon /rl highest /f",
-                        TaskName, Application.ExecutablePath)
-                    : $"/delete /tn \"{TaskName}\" /f";
-
-                var psi = new ProcessStartInfo("schtasks", args)
-                {
-                    RedirectStandardOutput = true,
-                    RedirectStandardError  = true,
-                    UseShellExecute        = false,
-                    CreateNoWindow         = true,
-                };
-                using (var p = Process.Start(psi)) p.WaitForExit();
+                using (var k = Registry.CurrentUser.OpenSubKey(RunKeyPath, true))
+                    k?.DeleteValue(TaskName, false);
             }
             catch { }
+        }
+
+        private static void SetAutoStart(bool enable)
+        {
+            if (enable)
+            {
+                int code = RunSchtasks(string.Format(
+                    "/create /tn \"{0}\" /tr \"\\\"{1}\\\"\" /sc onlogon /rl highest /f",
+                    TaskName, Application.ExecutablePath));
+                if (code == 0)
+                {
+                    DeleteRunAutoStart();
+                }
+                else
+                {
+                    try
+                    {
+                        using (var k = Registry.CurrentUser.CreateSubKey(RunKeyPath))
+                            k?.SetValue(TaskName, "\"" + Application.ExecutablePath + "\"");
+                    }
+                    catch { }
+                }
+            }
+            else
+            {
+                RunSchtasks($"/delete /tn \"{TaskName}\" /f");
+                DeleteRunAutoStart();
+            }
         }
 
         // ── Accent Color ──────────────────────────────────────────────────
@@ -811,6 +871,7 @@ namespace frm_sys_monitor
             lblUpTime.ForeColor  = dim;
             lblPower.ForeColor   = dim;
             lblVramTag.ForeColor = dim;
+            if (_lblFps != null) _lblFps.ForeColor = dim;
             // lblGpuTemp and lblClock use dynamic colors — not overridden here
             if (_lblCompact != null)
             {
@@ -903,6 +964,8 @@ namespace frm_sys_monitor
             _toolTip.SetToolTip(lblClock,       "CPU Clock — Highest active core frequency (GHz)");
             _toolTip.SetToolTip(lblVramTag,     "VRAM Usage — GPU memory in use / Total VRAM (GB)");
             _toolTip.SetToolTip(pbVram,         "VRAM Usage — GPU memory in use / Total VRAM (GB)");
+            if (_lblFps != null)
+                _toolTip.SetToolTip(_lblFps,    "Frame Rate — Foreground application FPS (requires Admin)");
             _toolTip.SetToolTip(lblMachineName, "Computer Name — This machine's network hostname");
         }
 
@@ -1132,6 +1195,8 @@ namespace frm_sys_monitor
             // Uptime is always updated on UI thread — lightweight kernel call, no lag.
             var up = TimeSpan.FromMilliseconds(GetTickCount64());
             lblUpTime.Text = $"UP  {(int)up.TotalHours:D2}:{up.Minutes:D2}:{up.Seconds:D2}";
+            if (_lblFps != null)
+                _lblFps.Text = _fpsReader?.CurrentFps is int f ? $"FPS  {f}" : "FPS  --";
 
             if (++_hwTick < 5) return;
             _hwTick = 0;
@@ -1249,7 +1314,8 @@ namespace frm_sys_monitor
                 ? $"{s.RamUsedGB:F1}/{s.RamUsedGB + s.RamAvailableGB:F0} GB" : "--";
             string clk = cpuMHz > 0 ? $"{cpuMHz / 1000f:F2} GHz" : "-- GHz";
 
-            _lblCompact.Text      = $"CPU  {cpu}  |  GPU  {gpu}  |  RAM  {ram}  |  CLK  {clk}";
+            string fpsPart = _fpsReader?.CurrentFps is int fps ? $"  |  {fps} FPS" : "";
+            _lblCompact.Text      = $"CPU  {cpu}  |  GPU  {gpu}  |  RAM  {ram}  |  CLK  {clk}{fpsPart}";
             _lblCompact.ForeColor = hot ? Color.Red : _dimColor;
             PositionCompactLabel();
         }

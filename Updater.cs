@@ -119,6 +119,23 @@ namespace frm_sys_monitor
             }
         }
 
+        private static FileStream _exeLock;
+
+        // Removes the previous version left behind by the last update. Errors are ignored.
+        public static void CleanupOldBackup()
+        {
+            try
+            {
+                string old = System.Windows.Forms.Application.ExecutablePath + ".old";
+                if (!File.Exists(old)) return;
+                var attrs = File.GetAttributes(old);
+                if ((attrs & FileAttributes.ReparsePoint) == 0 && (attrs & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(old, attrs & ~FileAttributes.ReadOnly);
+                File.Delete(old);
+            }
+            catch { }
+        }
+
         // The running exe is locked, so a small script waits for this process to exit,
         // moves the new file over it and relaunches. The caller must exit right after.
         // The script runs elevated, so it lives in the admin-only runtime directory, not %TEMP%,
@@ -126,11 +143,18 @@ namespace frm_sys_monitor
         public static void ApplyAndRestart(string newFile)
         {
             string runtimeDir = RuntimeDir.Ensure();
-            string exe  = ReleaseLogic.EscapeForBatch(System.Windows.Forms.Application.ExecutablePath);
-            newFile     = ReleaseLogic.EscapeForBatch(newFile);
-            string chcp = ReleaseLogic.EscapeForBatch(Path.Combine(Environment.SystemDirectory, "chcp.com"));
-            string ping = ReleaseLogic.EscapeForBatch(Path.Combine(Environment.SystemDirectory, "ping.exe"));
-            string bat  = Path.Combine(runtimeDir, "update_" + Guid.NewGuid().ToString("N") + ".cmd");
+            string rawExe = System.Windows.Forms.Application.ExecutablePath;
+            string rawOld = rawExe + ".old";
+            if (Directory.Exists(rawOld))
+                throw new IOException("Backup path is a directory: " + rawOld);
+            CleanupOldBackup();
+
+            string exe    = ReleaseLogic.EscapeForBatch(rawExe);
+            newFile       = ReleaseLogic.EscapeForBatch(newFile);
+            string chcp   = ReleaseLogic.EscapeForBatch(Path.Combine(Environment.SystemDirectory, "chcp.com"));
+            string ping   = ReleaseLogic.EscapeForBatch(Path.Combine(Environment.SystemDirectory, "ping.exe"));
+            string icacls = ReleaseLogic.EscapeForBatch(Path.Combine(Environment.SystemDirectory, "icacls.exe"));
+            string bat    = Path.Combine(runtimeDir, "update_" + Guid.NewGuid().ToString("N") + ".cmd");
 
             var sb = new StringBuilder();
             sb.AppendLine("@echo off");
@@ -140,26 +164,52 @@ namespace frm_sys_monitor
             sb.AppendLine(":wait");
             sb.AppendLine("set /a n+=1");
             sb.AppendLine("if %n% gtr 30 goto fail");
-            sb.AppendLine("move /y \"" + newFile + "\" \"" + exe + "\" >nul 2>&1");
+            sb.AppendLine("if exist \"" + exe + ".old\\\" goto fail");
+            sb.AppendLine("move /y \"" + exe + "\" \"" + exe + ".old\" >nul 2>&1");
             sb.AppendLine("if errorlevel 1 (\"" + ping + "\" 127.0.0.1 -n 2 >nul & goto wait)");
+            sb.AppendLine("move /y \"" + newFile + "\" \"" + exe + "\" >nul 2>&1");
+            sb.AppendLine("if errorlevel 1 goto restore");
+            sb.AppendLine("\"" + icacls + "\" \"" + exe + "\" /reset >nul 2>&1");
             sb.AppendLine("start \"\" \"" + exe + "\"");
             sb.AppendLine("(goto) 2>nul & del \"%~f0\"");
+            sb.AppendLine(":restore");
+            sb.AppendLine("move /y \"" + exe + ".old\" \"" + exe + "\" >nul 2>&1");
             sb.AppendLine(":fail");
             sb.AppendLine("del \"" + newFile + "\" >nul 2>&1");
             // The exe couldn't be replaced (still locked, folder not writable): bring the old
             // version back instead of leaving the user with no HUD after an automatic update.
             sb.AppendLine("start \"\" \"" + exe + "\"");
             sb.AppendLine("(goto) 2>nul & del \"%~f0\"");
-            File.WriteAllText(bat, sb.ToString(), new UTF8Encoding(false));
 
-            using (Process.Start(new ProcessStartInfo(
-                Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/v:off /c \"" + bat + "\"")
+            try
             {
-                WorkingDirectory = runtimeDir,
-                CreateNoWindow   = true,
-                UseShellExecute  = false,
-                WindowStyle      = ProcessWindowStyle.Hidden,
-            })) { }
+                File.WriteAllText(bat, sb.ToString(), new UTF8Encoding(false));
+
+                // Windows allows renaming a running exe, so hold a non-delete-sharing handle
+                // until exit; otherwise :wait moves and relaunches before shutdown completes.
+                try
+                {
+                    _exeLock?.Dispose();
+                    _exeLock = new FileStream(rawExe, FileMode.Open, FileAccess.Read, FileShare.Read);
+                }
+                catch { _exeLock = null; }
+
+                using (Process.Start(new ProcessStartInfo(
+                    Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/v:off /c \"\"" + bat + "\"\"")
+                {
+                    WorkingDirectory = runtimeDir,
+                    CreateNoWindow   = true,
+                    UseShellExecute  = false,
+                    WindowStyle      = ProcessWindowStyle.Hidden,
+                })) { }
+            }
+            catch
+            {
+                try { _exeLock?.Dispose(); } catch { }
+                _exeLock = null;
+                try { if (File.Exists(bat)) File.Delete(bat); } catch { }
+                throw;
+            }
         }
     }
 }

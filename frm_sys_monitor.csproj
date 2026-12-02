@@ -106,6 +106,7 @@
     <Compile Include="RuntimeDir.cs" />
     <Compile Include="Logic.cs" />
     <Compile Include="SensorReader.cs" />
+    <Compile Include="FpsReader.cs" />
     <Compile Include="Updater.cs" />
     <EmbeddedResource Include="Form1.resx">
       <DependentUpon>Form1.cs</DependentUpon>
