@@ -624,7 +624,28 @@ namespace frm_sys_monitor
         {
             @"C:\Program Files\LagDoctor\LagDoctor.exe",
             @"C:\Program Files (x86)\LagDoctor\LagDoctor.exe",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Desktop", "LagDoctor.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "LagDoctor.exe"),
         };
+
+        private static string FindRunningExePath(string processName)
+        {
+            try
+            {
+                foreach (var proc in Process.GetProcessesByName(processName))
+                {
+                    try
+                    {
+                        string path = proc.MainModule?.FileName;
+                        if (!string.IsNullOrEmpty(path) && File.Exists(path)) return path;
+                    }
+                    catch { } // e.g. Access Denied reading another user's process module
+                    finally { proc.Dispose(); }
+                }
+            }
+            catch { }
+            return null;
+        }
 
         // LagDoctor's repo ("Lag-Doctor") is Public with a published Release asset, so this
         // can be fetched with no login, the same way Updater.cs pulls our own updates.
@@ -640,10 +661,17 @@ namespace frm_sys_monitor
             string exePath = _lagDoctorPath;
             if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
             {
-                exePath = null;
-                foreach (var candidate in LagDoctorCandidates)
+                // If LagDoctor is already running on this machine, its own process is the most
+                // reliable signal — skips a pointless re-download on a machine that already has
+                // it installed somewhere none of the fixed candidate paths below would guess.
+                exePath = FindRunningExePath("LagDoctor");
+
+                if (exePath == null)
                 {
-                    if (File.Exists(candidate)) { exePath = candidate; break; }
+                    foreach (var candidate in LagDoctorCandidates)
+                    {
+                        if (File.Exists(candidate)) { exePath = candidate; break; }
+                    }
                 }
             }
 
