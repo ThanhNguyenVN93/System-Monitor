@@ -8,18 +8,53 @@ namespace frm_sys_monitor
 {
     internal static class Program
     {
+        private static readonly string InstanceLockPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SystemMonitor", "instance.lock");
+
+        private static FileStream TryAcquireInstanceLock()
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(InstanceLockPath);
+                if (dir != null) Directory.CreateDirectory(dir);
+                return new FileStream(InstanceLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+        }
+
         [STAThread]
         static void Main()
         {
-            // One HUD per Windows session. A second launch just asks the running one to show
-            // itself instead of starting a duplicate (the manifest requires Admin, so every
-            // instance runs at the same integrity level — a plain named Mutex is safe here,
-            // unlike LagDoctor, which can run either elevated or not from one launch to the next).
-            using (var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\frm_sys_monitor.show"))
-            using (var mutex = new Mutex(false, @"Local\frm_sys_monitor.instance", out bool firstInstance))
+            // One HUD per user: an exclusive file lock under %LocalAppData% works reliably
+            // regardless of integrity level or how the process was launched (Startup task,
+            // Explorer, or LagDoctor). A second launch signals the running instance to show
+            // itself and exits.
+            using (var instanceLock = TryAcquireInstanceLock())
             {
-                if (firstInstance) Run(showSignal);
-                else showSignal.Set();
+                if (instanceLock == null)
+                {
+                    try
+                    {
+                        using (var existingSignal = EventWaitHandle.OpenExisting(@"Local\frm_sys_monitor.show"))
+                            existingSignal.Set();
+                    }
+                    catch { }
+                    return;
+                }
+
+                EventWaitHandle showSignal = null;
+                try
+                {
+                    showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\frm_sys_monitor.show");
+                }
+                catch { }
+
+                using (showSignal)
+                    Run(showSignal);
             }
         }
 
@@ -36,14 +71,18 @@ namespace frm_sys_monitor
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             var form = new Form1();
-            var wait = ThreadPool.RegisterWaitForSingleObject(showSignal, (state, timedOut) =>
+            RegisteredWaitHandle wait = null;
+            if (showSignal != null)
             {
-                // The form may still be starting up or already closing.
-                try { if (form.IsHandleCreated) form.BeginInvoke((Action)form.ShowHud); }
-                catch (InvalidOperationException) { }
-            }, null, Timeout.Infinite, false);
+                wait = ThreadPool.RegisterWaitForSingleObject(showSignal, (state, timedOut) =>
+                {
+                    // The form may still be starting up or already closing.
+                    try { if (form.IsHandleCreated) form.BeginInvoke((Action)form.ShowHud); }
+                    catch (InvalidOperationException) { }
+                }, null, Timeout.Infinite, false);
+            }
             Application.Run(form);
-            wait.Unregister(null);
+            wait?.Unregister(null);
         }
 
         // Older versions wrote these next to the exe; the CLR / LoadLibrary look there first, so a
