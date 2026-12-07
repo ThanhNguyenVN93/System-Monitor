@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace frm_sys_monitor
@@ -9,6 +10,20 @@ namespace frm_sys_monitor
     {
         [STAThread]
         static void Main()
+        {
+            // One HUD per Windows session. A second launch just asks the running one to show
+            // itself instead of starting a duplicate (the manifest requires Admin, so every
+            // instance runs at the same integrity level — a plain named Mutex is safe here,
+            // unlike LagDoctor, which can run either elevated or not from one launch to the next).
+            using (var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\frm_sys_monitor.show"))
+            using (var mutex = new Mutex(false, @"Local\frm_sys_monitor.instance", out bool firstInstance))
+            {
+                if (firstInstance) Run(showSignal);
+                else showSignal.Set();
+            }
+        }
+
+        private static void Run(EventWaitHandle showSignal)
         {
 #if !DEBUG
             RemoveStaleCopiesNextToExe();
@@ -20,7 +35,15 @@ namespace frm_sys_monitor
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new Form1());
+            var form = new Form1();
+            var wait = ThreadPool.RegisterWaitForSingleObject(showSignal, (state, timedOut) =>
+            {
+                // The form may still be starting up or already closing.
+                try { if (form.IsHandleCreated) form.BeginInvoke((Action)form.ShowHud); }
+                catch (InvalidOperationException) { }
+            }, null, Timeout.Infinite, false);
+            Application.Run(form);
+            wait.Unregister(null);
         }
 
         // Older versions wrote these next to the exe; the CLR / LoadLibrary look there first, so a

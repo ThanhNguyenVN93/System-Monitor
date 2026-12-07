@@ -165,6 +165,16 @@ namespace frm_sys_monitor
             _hotkeyHwnd = IntPtr.Zero;
         }
 
+        // Called when the user launches the app again while it is already running (Program.cs
+        // signals this instance instead of letting a second HUD start).
+        internal void ShowHud()
+        {
+            if (_closing) return;
+            this.Visible = true;
+            if (_showHideItem != null) _showHideItem.Text = "Hide HUD";
+            this.Activate();
+        }
+
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == WM_NCHITTEST) { m.Result = new IntPtr(HTCLIENT); return; }
