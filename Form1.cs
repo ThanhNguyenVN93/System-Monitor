@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Management;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using System.Windows.Forms;
@@ -625,6 +626,15 @@ namespace frm_sys_monitor
             @"C:\Program Files (x86)\LagDoctor\LagDoctor.exe",
         };
 
+        // LagDoctor's repo ("Lag-Doctor") is Public with a published Release asset, so this
+        // can be fetched with no login, the same way Updater.cs pulls our own updates.
+        private const string LagDoctorDownloadUrl =
+            "https://github.com/ThanhNguyenVN93/Lag-Doctor/releases/latest/download/LagDoctor.exe";
+
+        private static readonly string LagDoctorDownloadDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SystemMonitor", "LagDoctor");
+
         private void LaunchOrLocateLagDoctor()
         {
             string exePath = _lagDoctorPath;
@@ -638,18 +648,9 @@ namespace frm_sys_monitor
             }
 
             if (exePath == null)
-            {
-                using (var dlg = new OpenFileDialog
-                {
-                    Title = "Locate LagDoctor.exe",
-                    Filter = "LagDoctor (*.exe)|*.exe",
-                    CheckFileExists = true
-                })
-                {
-                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                    exePath = dlg.FileName;
-                }
-            }
+                exePath = DownloadOrLocateLagDoctor();
+
+            if (exePath == null) return;
 
             _lagDoctorPath = exePath;
             SaveSettings();
@@ -659,6 +660,122 @@ namespace frm_sys_monitor
             {
                 MessageBox.Show("Could not launch LagDoctor:\n" + ex.Message, "System Monitor", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        // Fetches LagDoctor silently from its public GitHub Release; falls back to a manual
+        // file picker only if the download itself fails (e.g. offline).
+        private string DownloadOrLocateLagDoctor()
+        {
+            using (var progress = new Form
+            {
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                ControlBox = false,
+                MinimizeBox = false,
+                MaximizeBox = false,
+                StartPosition = FormStartPosition.CenterScreen,
+                ClientSize = new Size(320, 90),
+                Text = "System Monitor",
+                TopMost = true,
+            })
+            {
+                var label = new Label
+                {
+                    Text = "Downloading LagDoctor…",
+                    AutoSize = false,
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Dock = DockStyle.Top,
+                    Height = 40
+                };
+                var bar = new ProgressBar
+                {
+                    Style = ProgressBarStyle.Marquee,
+                    MarqueeAnimationSpeed = 30,
+                    Dock = DockStyle.Bottom,
+                    Height = 20
+                };
+                progress.Controls.Add(bar);
+                progress.Controls.Add(label);
+                progress.Show(this);
+                progress.Refresh();
+
+                try
+                {
+                    if (!ReleaseLogic.IsTrustedGitHubUrl(LagDoctorDownloadUrl))
+                        throw new InvalidDataException("Download URL is not a trusted GitHub HTTPS address.");
+
+                    Directory.CreateDirectory(LagDoctorDownloadDir);
+                    string destPath = Path.Combine(LagDoctorDownloadDir, "LagDoctor.exe");
+                    string tempPath = destPath + ".download";
+
+                    using (var resp = OpenTrustedGetResponse(LagDoctorDownloadUrl))
+                    using (var stream = resp.GetResponseStream())
+                    using (var fs = File.Create(tempPath))
+                        stream.CopyTo(fs);
+
+                    if (File.Exists(destPath)) File.Delete(destPath);
+                    File.Move(tempPath, destPath);
+                    return destPath;
+                }
+                catch (Exception ex)
+                {
+                    progress.Hide();
+                    var result = MessageBox.Show(this,
+                        "Could not auto-download LagDoctor:\n" + ex.Message + "\n\nLocate the file manually instead?",
+                        "System Monitor", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (result != DialogResult.Yes) return null;
+
+                    using (var dlg = new OpenFileDialog
+                    {
+                        Title = "Locate LagDoctor.exe",
+                        Filter = "LagDoctor (*.exe)|*.exe",
+                        CheckFileExists = true
+                    })
+                    {
+                        if (dlg.ShowDialog(this) != DialogResult.OK) return null;
+                        return dlg.FileName;
+                    }
+                }
+                finally
+                {
+                    progress.Close();
+                }
+            }
+        }
+
+        // Follows redirects manually so every hop is re-validated against trusted GitHub HTTPS hosts.
+        private static HttpWebResponse OpenTrustedGetResponse(string url)
+        {
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            Uri current = new Uri(url, UriKind.Absolute);
+            for (int redirects = 0; redirects < 6; redirects++)
+            {
+                if (!ReleaseLogic.IsTrustedGitHubUrl(current.AbsoluteUri))
+                    throw new InvalidDataException("Download URL is not a trusted GitHub HTTPS address.");
+
+                var req = (HttpWebRequest)WebRequest.Create(current);
+                req.UserAgent = "SystemMonitor-LagDoctorLink";
+                req.AllowAutoRedirect = false;
+
+                HttpWebResponse resp = (HttpWebResponse)req.GetResponse();
+                try
+                {
+                    int code = (int)resp.StatusCode;
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
+                    {
+                        string loc = resp.Headers[HttpResponseHeader.Location];
+                        if (string.IsNullOrEmpty(loc) || !Uri.TryCreate(current, loc, out current))
+                            throw new InvalidDataException("Download redirect target is invalid.");
+                        resp.Close();
+                        resp = null;
+                        continue;
+                    }
+                    var result = resp;
+                    resp = null;
+                    return result;
+                }
+                finally { resp?.Close(); }
+            }
+            throw new InvalidDataException("Too many download redirects.");
         }
 
         // ── Issue Report ──────────────────────────────────────────────────
