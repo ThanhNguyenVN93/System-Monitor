@@ -94,6 +94,7 @@ namespace frm_sys_monitor
         private ReleaseInfo _pendingUpdate;
         private Timer  _updateTimer;
         private string _autoInstalledVersion;  // last version installed automatically (loop guard)
+        private string _lagDoctorPath;         // remembered path to the sibling LagDoctor.exe, once located
         private bool   _updateBusy;
         private bool   _balloonIsUpdate;
         private ToolStripMenuItem _updateItem;
@@ -616,6 +617,50 @@ namespace frm_sys_monitor
             }
         }
 
+        // ── LagDoctor link ────────────────────────────────────────────────
+        // Common install location (its own README recommends Program Files-style path).
+        private static readonly string[] LagDoctorCandidates =
+        {
+            @"C:\Program Files\LagDoctor\LagDoctor.exe",
+            @"C:\Program Files (x86)\LagDoctor\LagDoctor.exe",
+        };
+
+        private void LaunchOrLocateLagDoctor()
+        {
+            string exePath = _lagDoctorPath;
+            if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
+            {
+                exePath = null;
+                foreach (var candidate in LagDoctorCandidates)
+                {
+                    if (File.Exists(candidate)) { exePath = candidate; break; }
+                }
+            }
+
+            if (exePath == null)
+            {
+                using (var dlg = new OpenFileDialog
+                {
+                    Title = "Locate LagDoctor.exe",
+                    Filter = "LagDoctor (*.exe)|*.exe",
+                    CheckFileExists = true
+                })
+                {
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    exePath = dlg.FileName;
+                }
+            }
+
+            _lagDoctorPath = exePath;
+            SaveSettings();
+
+            try { Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true }); }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Could not launch LagDoctor:\n" + ex.Message, "System Monitor", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
         // ── Issue Report ──────────────────────────────────────────────────
         private const string ReportUrl = "https://www.facebook.com/PycCodeTools";
 
@@ -946,6 +991,7 @@ namespace frm_sys_monitor
                     else if (key == "ShowSparklines")       _showSparklines      = val != "0";
                     else if (key == "NetSpeedBits")         _netSpeedBits        = val == "1";
                     else if (key == "AutoInstalledVersion") _autoInstalledVersion = val;
+                    else if (key == "LagDoctorPath")        _lagDoctorPath       = val;
                     else if (key == "Location")
                     {
                         var xy = val.Split(',');
@@ -974,6 +1020,7 @@ namespace frm_sys_monitor
                 "ShowNetSpeed=" + (_showNetSpeed ? "1" : "0") + "\r\n" +
                 "ShowSparklines=" + (_showSparklines ? "1" : "0") + "\r\n" +
                 "NetSpeedBits=" + (_netSpeedBits ? "1" : "0") + "\r\n" +
+                "LagDoctorPath=" + (_lagDoctorPath ?? "") + "\r\n" +
                 "Location=" + this.Left + "," + this.Top); }
             catch { }
         }
@@ -1089,6 +1136,9 @@ namespace frm_sys_monitor
             var aboutItem = new ToolStripMenuItem("About System Monitor...");
             aboutItem.Click += (s, ev) => ShowAbout();
 
+            var lagDoctorItem = new ToolStripMenuItem("Open LagDoctor...");
+            lagDoctorItem.Click += (s, ev) => LaunchOrLocateLagDoctor();
+
             var monitorsMenu = new ToolStripMenuItem("Move to Monitor");
 
             var menu = new ContextMenuStrip();
@@ -1154,6 +1204,7 @@ namespace frm_sys_monitor
             menu.Items.Add(_updateItem);
             menu.Items.Add(autoUpdateItem);
             menu.Items.Add(monitorsMenu);
+            menu.Items.Add(lagDoctorItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(aboutItem);
             menu.Items.Add("Exit", null, (s, ev) => Application.Exit());
