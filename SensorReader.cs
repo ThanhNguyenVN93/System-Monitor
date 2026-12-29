@@ -64,6 +64,7 @@ namespace frm_sys_monitor
             {
                 if (s.Value == null) continue;
                 float val = s.Value.Value;
+                if (float.IsNaN(val) || float.IsInfinity(val)) continue;
 
                 if (isCpu)
                 {

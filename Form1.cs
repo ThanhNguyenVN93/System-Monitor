@@ -109,6 +109,8 @@ namespace frm_sys_monitor
         private bool _netSpeedBits;
         private long _prevNetRx, _prevNetTx;
         private DateTime _prevNetTime = DateTime.MinValue;
+        private double _lastNetRxRate, _lastNetTxRate;
+        private bool _hasNetRate;
         private string _netSpeedText = "";
         private bool _showSparklines = true;
         private readonly Queue<float> _cpuHistory = new Queue<float>(41);
@@ -132,6 +134,7 @@ namespace frm_sys_monitor
         public Form1()
         {
             InitializeComponent();
+            this.DoubleBuffered = true;
         }
 
         protected override CreateParams CreateParams
@@ -1107,7 +1110,11 @@ namespace frm_sys_monitor
 
             // Refresh tray icon if already created
             if (_trayIcon != null)
+            {
+                var oldIcon = _trayIcon.Icon;
                 _trayIcon.Icon = CreateTrayIcon();
+                oldIcon?.Dispose();
+            }
         }
 
         private static void MigrateLegacySettings()
@@ -1311,7 +1318,9 @@ namespace frm_sys_monitor
                         $"Monitor {i + 1}{(scr.Primary ? " ★" : "")}  {scr.Bounds.Width}×{scr.Bounds.Height}");
                     mi.Click += (ss, eev) =>
                     {
-                        var wa = Screen.AllScreens[idx].WorkingArea;
+                        var currentScreens = Screen.AllScreens;
+                        if (idx >= currentScreens.Length) return;
+                        var wa = currentScreens[idx].WorkingArea;
                         this.Location = new Point(wa.Right - this.Width - 10, wa.Top + 10);
                         SaveSettings();
                     };
@@ -1325,14 +1334,31 @@ namespace frm_sys_monitor
             netSpeedItem.Click += (s, ev) =>
             {
                 _showNetSpeed = netSpeedItem.Checked;
-                if (!_showNetSpeed) { _prevNetTime = DateTime.MinValue; _netSpeedText = ""; }
+                if (!_showNetSpeed)
+                {
+                    _prevNetTime = DateTime.MinValue;
+                    _hasNetRate = false;
+                    _netSpeedText = "";
+                    _netHistory.Clear();
+                }
+                if (_lblNet != null)
+                {
+                    _lblNet.Visible = _showNetSpeed && !_isCompactApplied;
+                    if (_lblNet.Visible) _lblNet.Text = string.IsNullOrEmpty(_netSpeedText) ? "NET  --" : _netSpeedText;
+                }
                 SaveSettings();
                 UpdateCompactLabel(null, 0);
+                if (!_isCompactApplied && _showSparklines) this.Invalidate();
             };
             var netUnitItem = new ToolStripMenuItem("Network Unit: Mbps") { CheckOnClick = true, Checked = _netSpeedBits };
             netUnitItem.Click += (s, ev) =>
             {
                 _netSpeedBits = netUnitItem.Checked;
+                if (_hasNetRate && _showNetSpeed)
+                {
+                    _netSpeedText = Logic.FormatNetSpeed(_lastNetRxRate, _lastNetTxRate, _netSpeedBits);
+                    if (_lblNet != null && _lblNet.Visible) _lblNet.Text = _netSpeedText;
+                }
                 SaveSettings();
                 UpdateCompactLabel(null, 0);
             };
@@ -1387,11 +1413,7 @@ namespace frm_sys_monitor
 
         private Icon CreateTrayIcon()
         {
-            if (_trayIconHandle != IntPtr.Zero)
-            {
-                DestroyIcon(_trayIconHandle);
-                _trayIconHandle = IntPtr.Zero;
-            }
+            IntPtr prevHandle = _trayIconHandle;
             using (var bmp = new Bitmap(16, 16))
             using (var g = Graphics.FromImage(bmp))
             {
@@ -1400,7 +1422,9 @@ namespace frm_sys_monitor
                 using (var b = new SolidBrush(_accentColor))             g.FillEllipse(b, 1, 1, 13, 13);
                 using (var p = new Pen(Color.FromArgb(0, 0, 180), 1.5f)) g.DrawEllipse(p, 1, 1, 12, 12);
                 _trayIconHandle = bmp.GetHicon();
-                return Icon.FromHandle(_trayIconHandle);
+                var icon = Icon.FromHandle(_trayIconHandle);
+                if (prevHandle != IntPtr.Zero) DestroyIcon(prevHandle);
+                return icon;
             }
         }
 
@@ -1486,7 +1510,16 @@ namespace frm_sys_monitor
 
         private void ReadAllSensors()
         {
-            var snap = SensorReader.Read(_computer);
+            SensorSnapshot snap;
+            try
+            {
+                snap = SensorReader.Read(_computer);
+            }
+            catch
+            {
+                PostToUi(() => UpdateSensorHealth(false));
+                return;
+            }
 
             // PerfCounter (APERF/MPERF-based effective clock) is primary;
             // LHM average is fallback for machines where PerfCounter fails.
@@ -1545,6 +1578,8 @@ namespace frm_sys_monitor
                     _isCompactApplied = true;
                 }
 
+                this.MinimumSize = Size.Empty;
+                this.MaximumSize = Size.Empty;
                 this.MinimumSize = new Size(660, 32);
                 this.MaximumSize = new Size(660, 32);
                 this.ClientSize  = new Size(660, 32);
@@ -1563,6 +1598,8 @@ namespace frm_sys_monitor
                     _isCompactApplied = false;
                 }
                 int h = _showSparklines ? 238 : 192;
+                this.MinimumSize = Size.Empty;
+                this.MaximumSize = Size.Empty;
                 this.MinimumSize = new Size(420, h);
                 this.MaximumSize = new Size(420, h);
                 this.ClientSize  = new Size(420, h);
@@ -1585,9 +1622,13 @@ namespace frm_sys_monitor
                     if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
                     if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback
                      || ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) continue;
-                    var stats = ni.GetIPv4Statistics();
-                    rx += stats.BytesReceived;
-                    tx += stats.BytesSent;
+                    try
+                    {
+                        var stats = ni.GetIPv4Statistics();
+                        rx += stats.BytesReceived;
+                        tx += stats.BytesSent;
+                    }
+                    catch { }
                 }
                 var now = DateTime.UtcNow;
                 double elapsed = (now - _prevNetTime).TotalSeconds;
@@ -1595,6 +1636,9 @@ namespace frm_sys_monitor
                 {
                     double rxRate = (rx - _prevNetRx) / elapsed;
                     double txRate = (tx - _prevNetTx) / elapsed;
+                    _lastNetRxRate = rxRate;
+                    _lastNetTxRate = txRate;
+                    _hasNetRate = true;
                     _netSpeedText = Logic.FormatNetSpeed(rxRate, txRate, _netSpeedBits);
                     PushSample(_netHistory, (float)(rxRate + txRate));
                 }
@@ -1612,8 +1656,6 @@ namespace frm_sys_monitor
             if (s == null) s = _lastSnap;
             if (s == null) return;
             if (cpuMHz <= 0) cpuMHz = _lastCpuMHz;
-
-            UpdateNetSpeed();
 
             bool hot = Logic.GetTempLevel(s.CpuTemp.HasValue ? (float?)s.CpuTemp.Value : null) == TempLevel.Hot
                     || Logic.GetTempLevel(s.GpuTemp > 0 ? s.GpuTemp : (float?)null) == TempLevel.Hot;
@@ -1642,16 +1684,20 @@ namespace frm_sys_monitor
             }
             if (s.GpuLoad.HasValue)
             {
-                _lastGpuLoad = s.GpuLoad.Value;
-                PushSample(_gpuHistory, _lastGpuLoad);
-            }
-            if (!_isCompactApplied && _showSparklines) this.Invalidate();
-            {
                 _lastGpuLoad   = s.GpuLoad.Value;
                 pbGPU.Value    = _lastGpuLoad;
                 lblGpuPct.Text = $"{_lastGpuLoad}%";
                 CenterLabel(lblGpuPct, pbGPU);
+                PushSample(_gpuHistory, _lastGpuLoad);
             }
+            UpdateNetSpeed();
+            if (_lblNet != null)
+            {
+                _lblNet.Visible = _showNetSpeed && !_isCompactApplied;
+                if (_lblNet.Visible)
+                    _lblNet.Text = string.IsNullOrEmpty(_netSpeedText) ? "NET  --" : _netSpeedText;
+            }
+            if (!_isCompactApplied && _showSparklines) this.Invalidate();
             if (s.GpuTemp > 0)
             {
                 lblGpuTemp.Text      = $"GPU  {(int)s.GpuTemp}°C";
@@ -1695,7 +1741,7 @@ namespace frm_sys_monitor
             if (s.VramTotalMB > 0)
             {
                 lblVramTag.Text = $"VRAM {s.VramUsedMB / 1024f:F1}/{s.VramTotalMB / 1024f:F0} GB";
-                pbVram.Value    = Math.Max(0, Math.Min((int)(s.VramUsedMB / s.VramTotalMB * 100), 100));
+                pbVram.Value    = (int)Math.Max(0f, Math.Min(s.VramUsedMB / s.VramTotalMB * 100f, 100f));
             }
 
             UpdateTrayTooltip(s);
@@ -1776,7 +1822,9 @@ namespace frm_sys_monitor
             float dx = (float)(rect.Width - 4) / (data.Count - 1);
             foreach (float v in data)
             {
-                float norm = Math.Max(0f, Math.Min(1f, v / maxVal));
+                float norm = (float.IsNaN(v) || float.IsInfinity(v) || maxVal <= 0f)
+                    ? 0f
+                    : Math.Max(0f, Math.Min(1f, v / maxVal));
                 pts[i] = new PointF(rect.X + 2 + i * dx, rect.Bottom - 3 - norm * (rect.Height - 16));
                 i++;
             }

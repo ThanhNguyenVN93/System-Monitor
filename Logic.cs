@@ -148,8 +148,8 @@ namespace frm_sys_monitor
 
         public static string FormatNetSpeed(double rxBytesPerSec, double txBytesPerSec, bool useBits)
         {
-            double rx = Math.Max(0, rxBytesPerSec);
-            double tx = Math.Max(0, txBytesPerSec);
+            double rx = double.IsNaN(rxBytesPerSec) || double.IsInfinity(rxBytesPerSec) ? 0 : Math.Max(0, rxBytesPerSec);
+            double tx = double.IsNaN(txBytesPerSec) || double.IsInfinity(txBytesPerSec) ? 0 : Math.Max(0, txBytesPerSec);
             if (useBits)
             {
                 double rxBits = rx * 8.0;

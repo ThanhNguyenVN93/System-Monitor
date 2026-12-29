@@ -188,5 +188,17 @@ namespace frm_sys_monitor.Tests
         {
             Assert.Equal(expected, Logic.GetTempLevel(temp));
         }
+
+        [Theory]
+        [InlineData(51200, 10240, false, "NET ↓50 ↑10 KB/s")]
+        [InlineData(2097152, 524288, false, "NET ↓2.0 ↑0.5 MB/s")]
+        [InlineData(10000, 5000, true, "NET ↓80 ↑40 Kbps")]
+        [InlineData(250000, 125000, true, "NET ↓2.0 ↑1.0 Mbps")]
+        [InlineData(double.NaN, double.PositiveInfinity, false, "NET ↓0 ↑0 KB/s")]
+        [InlineData(-100, -50, true, "NET ↓0 ↑0 Kbps")]
+        public void FormatNetSpeed_Cases(double rx, double tx, bool useBits, string expected)
+        {
+            Assert.Equal(expected, Logic.FormatNetSpeed(rx, tx, useBits));
+        }
     }
 }
